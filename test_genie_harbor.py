@@ -110,6 +110,37 @@ class InstallTest(unittest.TestCase):
             launcher.archive_name("0.1.21")
 
 
+class CustomArchiveTest(unittest.TestCase):
+    def setUp(self):
+        self.cache = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.cache.cleanup()
+
+    def test_installs_a_pinned_build_without_the_tap(self):
+        archive = _archive({"genie": BINARY})
+        url = "https://builds.example/genie.tar.gz"
+        fetch = FakeFetch({url: archive})
+        env = {
+            "GENIE_HARBOR_CACHE": self.cache.name,
+            "GENIE_ARCHIVE_URL": url,
+            "GENIE_ARCHIVE_SHA256": hashlib.sha256(archive).hexdigest(),
+        }
+        binary = Launcher(environ=env, fetch=fetch).install()
+        self.assertEqual(binary.read_bytes(), BINARY)
+        self.assertEqual(fetch.urls, [url])
+
+    def test_requires_a_checksum(self):
+        env = {"GENIE_ARCHIVE_URL": "https://builds.example/genie.tar.gz"}
+        with self.assertRaisesRegex(RuntimeError, "GENIE_ARCHIVE_SHA256"):
+            Launcher(environ=env, fetch=FakeFetch({})).archive_source()
+
+    def test_rejects_plain_http_to_remote_hosts(self):
+        env = {"GENIE_ARCHIVE_URL": "http://builds.example/genie.tar.gz", "GENIE_ARCHIVE_SHA256": "a" * 64}
+        with self.assertRaisesRegex(RuntimeError, "https"):
+            Launcher(environ=env, fetch=FakeFetch({})).archive_source()
+
+
 class ChildEnvTest(unittest.TestCase):
     def test_direct_mode_sets_the_providers_model(self):
         env = Launcher(

@@ -37,7 +37,24 @@ _MODEL_ENV = {
     "ollama": "OLLAMA_AGENT_MODEL",
 }
 
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# Plain HTTP is allowed only to the host machine as seen from a local
+# container, so a dev build can be served without TLS during local tests.
+_LOCAL_HTTP = re.compile(
+    r"^http://(localhost|127\.0\.0\.1|host\.docker\.internal|host\.lima\.internal)(:[0-9]+)?/"
+)
+
 Fetch = Callable[[str], bytes]
+
+
+@dataclass(frozen=True)
+class ArchiveSource:
+    """One Genie tar.gz to install: where it is and the sha256 it must have."""
+
+    url: str
+    label: str
+    cache_key: str
+    expected_sha256: Callable[[], str]
 
 
 def _http_get(url: str) -> bytes:
@@ -127,28 +144,59 @@ class Launcher:
         checksum leaves no binary at the returned path, so a later call starts
         clean rather than running a partial file.
         """
-        version = self.version()
-        binary = self.cache_dir() / f"v{version}" / "genie"
+        source = self.archive_source()
+        binary = self.cache_dir() / source.cache_key / "genie"
         if binary.is_file() and os.access(binary, os.X_OK):
-            _log(f"using cached Genie {version}")
+            _log(f"using cached Genie {source.label}")
             return binary
 
-        name = self.archive_name(version)
-        base = f"{RELEASES_URL}/v{version}"
-        _log(f"downloading {base}/{name}")
-        expected = self.expected_sha256(self.fetch(f"{base}/checksums.txt"), name)
-        archive = self.fetch(f"{base}/{name}")
+        _log(f"downloading {source.url}")
+        expected = source.expected_sha256()
+        archive = self.fetch(source.url)
         actual = hashlib.sha256(archive).hexdigest()
         if actual != expected:
-            raise RuntimeError(f"{name} sha256 is {actual}, release says {expected}")
+            raise RuntimeError(f"{source.url} sha256 is {actual}, expected {expected}")
 
         binary.parent.mkdir(parents=True, exist_ok=True)
         partial = binary.with_name("genie.partial")
         partial.write_bytes(self.extract_binary(archive))
         partial.chmod(0o755)
         partial.replace(binary)
-        _log(f"installed Genie {version} at {binary}")
+        _log(f"installed Genie {source.label} at {binary}")
         return binary
+
+    def archive_source(self) -> ArchiveSource:
+        """Return which archive to install and how to get the sha256 it must have.
+
+        GENIE_ARCHIVE_URL with GENIE_ARCHIVE_SHA256 selects a specific build
+        (for example one not yet released). Otherwise the archive is the
+        release for version() and its sha256 comes from the release's
+        checksums.txt, fetched only when a download is needed.
+
+        Definition of Done: returns a source whose expected_sha256 yields a
+        64-char hex digest, or raises when a custom URL lacks one or is not
+        HTTPS (or plain HTTP to a local test host).
+        """
+        url = self.environ.get("GENIE_ARCHIVE_URL", "").strip()
+        if url:
+            digest = self.environ.get("GENIE_ARCHIVE_SHA256", "").strip().lower()
+            if not _SHA256.match(digest):
+                raise RuntimeError("GENIE_ARCHIVE_URL needs GENIE_ARCHIVE_SHA256 (64 hex chars)")
+            if not url.startswith("https://") and not _LOCAL_HTTP.match(url):
+                raise RuntimeError("GENIE_ARCHIVE_URL must be https:// (or http:// to a local test host)")
+            return ArchiveSource(
+                url=url, label=f"build {digest[:12]}", cache_key=f"sha-{digest}", expected_sha256=lambda: digest
+            )
+
+        version = self.version()
+        name = self.archive_name(version)
+        base = f"{RELEASES_URL}/v{version}"
+        return ArchiveSource(
+            url=f"{base}/{name}",
+            label=version,
+            cache_key=f"v{version}",
+            expected_sha256=lambda: self.expected_sha256(self.fetch(f"{base}/checksums.txt"), name),
+        )
 
     @staticmethod
     def expected_sha256(checksums: bytes, name: str) -> str:
