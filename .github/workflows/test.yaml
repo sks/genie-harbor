@@ -13,4 +13,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m unittest test_genie_harbor -v
+      # Harbor, for the AcpPinned tests. Keep this pin equal to the README's.
+      - run: pip install harbor==0.24.0
+      - run: python -m unittest test_genie_harbor test_acp_pinned_agent -v

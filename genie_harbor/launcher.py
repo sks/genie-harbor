@@ -64,6 +64,14 @@ def _http_get(url: str) -> bytes:
         return resp.read()
 
 
+def _read_cpuinfo() -> str:
+    """Return /proc/cpuinfo, or "" where there is none (macOS, locked-down /proc)."""
+    try:
+        return Path("/proc/cpuinfo").read_text(errors="replace")
+    except OSError:
+        return ""
+
+
 def _log(message: str) -> None:
     """Write a progress line to stderr; stdout carries ACP."""
     print(f"genie-harbor: {message}", file=sys.stderr, flush=True)
@@ -75,12 +83,14 @@ class Launcher:
 
     environ is the process environment (copied, never mutated in place).
     fetch downloads a URL; tests replace it so no test touches the network.
+    cpuinfo returns /proc/cpuinfo; tests replace it to fake the host CPU.
     """
 
     environ: dict[str, str]
     fetch: Fetch = _http_get
     system: str = field(default_factory=lambda: platform.system().lower())
     machine: str = field(default_factory=lambda: platform.machine().lower())
+    cpuinfo: Callable[[], str] = _read_cpuinfo
 
     def exec(self, args: list[str]) -> None:
         """Install the release and replace this process with ``genie acp``.
@@ -112,16 +122,51 @@ class Launcher:
             raise RuntimeError(f"{source} gave {raw!r}, not a release like 0.1.21")
         return version
 
+    def arch(self) -> str:
+        """Return the Genie build architecture to install: amd64 or arm64.
+
+        GENIE_ARCH (amd64 or arm64) wins. Otherwise it is this machine's,
+        except for an amd64 Linux container running under emulation on an
+        arm64 kernel (Docker Desktop or colima on Apple Silicon, arm64 cloud
+        hosts). There the kernel runs the arm64 build natively, while the
+        amd64 build would run under the emulator, which is slower and, with
+        qemu-user, crashed Go programs at random. The kernel's CPU shows
+        through /proc/cpuinfo, which emulation does not rewrite.
+
+        Definition of Done: returns amd64 or arm64, or raises for a machine or
+        GENIE_ARCH value Genie publishes no build for.
+        """
+        explicit = self.environ.get("GENIE_ARCH", "").strip().lower()
+        if explicit:
+            if explicit not in ("amd64", "arm64"):
+                raise RuntimeError(f"GENIE_ARCH is {explicit!r}; use amd64 or arm64")
+            return explicit
+        arch = _ARCHES.get(self.machine)
+        if arch is None:
+            raise RuntimeError(f"no Genie release for {self.system}/{self.machine}")
+        if arch == "amd64" and self.system == "linux" and self.emulated_on_arm64():
+            _log("amd64 is emulated on an arm64 kernel; installing the native arm64 build (GENIE_ARCH=amd64 to override)")
+            return "arm64"
+        return arch
+
+    def emulated_on_arm64(self) -> bool:
+        """Report whether /proc/cpuinfo describes an arm64 CPU.
+
+        Definition of Done: true only when cpuinfo has the per-core lines an
+        arm64 kernel writes; false when it is missing or unreadable.
+        """
+        info = self.cpuinfo()
+        return "CPU implementer" in info and "CPU architecture: 8" in info.replace("\t", "")
+
     def archive_name(self, version: str) -> str:
         """Return the release archive name for this machine.
 
         Definition of Done: names a linux or darwin, amd64 or arm64 tar.gz, or
         raises for any platform Genie does not publish a tar.gz for.
         """
-        arch = _ARCHES.get(self.machine)
-        if self.system not in ("linux", "darwin") or arch is None:
+        if self.system not in ("linux", "darwin"):
             raise RuntimeError(f"no Genie release for {self.system}/{self.machine}")
-        return f"genie_{version}_{self.system}_{arch}.tar.gz"
+        return f"genie_{version}_{self.system}_{self.arch()}.tar.gz"
 
     def cache_dir(self) -> Path:
         """Return where installed releases are kept between trials."""
@@ -194,7 +239,7 @@ class Launcher:
         return ArchiveSource(
             url=f"{base}/{name}",
             label=version,
-            cache_key=f"v{version}",
+            cache_key=name.removesuffix(".tar.gz"),
             expected_sha256=lambda: self.expected_sha256(self.fetch(f"{base}/checksums.txt"), name),
         )
 

@@ -14,6 +14,9 @@ from genie_harbor.launcher import RELEASES_URL, TAP_FORMULA_URL, Launcher
 
 FORMULA = b'class Genie < Formula\n  desc "x"\n  version "0.1.21"\n'
 BINARY = b"#!/bin/sh\necho genie\n"
+X86_CPUINFO = "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel(R) Xeon(R)\n"
+# What an amd64 container sees on an arm64 kernel: the host CPU, not x86.
+ARM64_CPUINFO = "processor\t: 0\nBogoMIPS\t: 48.00\nCPU implementer\t: 0x61\nCPU architecture: 8\n"
 
 
 def _archive(members: dict[str, bytes]) -> bytes:
@@ -81,7 +84,7 @@ class InstallTest(unittest.TestCase):
         self.cache.cleanup()
 
     def _launcher(self, fetch: FakeFetch) -> Launcher:
-        return Launcher(environ=self.env, fetch=fetch, system="linux", machine="x86_64")
+        return Launcher(environ=self.env, fetch=fetch, system="linux", machine="x86_64", cpuinfo=lambda: X86_CPUINFO)
 
     def test_installs_a_verified_binary_then_reuses_it(self):
         fetch = _release(_archive({"genie": BINARY, "README.md": b"x"}))
@@ -108,6 +111,31 @@ class InstallTest(unittest.TestCase):
         launcher = Launcher(environ={}, fetch=FakeFetch({}), system="windows", machine="x86_64")
         with self.assertRaisesRegex(RuntimeError, "no Genie release"):
             launcher.archive_name("0.1.21")
+
+
+class ArchTest(unittest.TestCase):
+    def arch(self, machine: str, cpuinfo: str, env: dict[str, str] | None = None) -> str:
+        return Launcher(environ=env or {}, fetch=FakeFetch({}), system="linux", machine=machine,
+                        cpuinfo=lambda: cpuinfo).arch()
+
+    def test_native_machines_get_their_own_build(self):
+        self.assertEqual(self.arch("x86_64", X86_CPUINFO), "amd64")
+        self.assertEqual(self.arch("aarch64", ARM64_CPUINFO), "arm64")
+        self.assertEqual(self.arch("x86_64", ""), "amd64")
+
+    def test_emulated_amd64_on_an_arm64_kernel_gets_the_arm64_build(self):
+        self.assertEqual(self.arch("x86_64", ARM64_CPUINFO), "arm64")
+
+    def test_genie_arch_overrides_detection(self):
+        self.assertEqual(self.arch("x86_64", ARM64_CPUINFO, {"GENIE_ARCH": "amd64"}), "amd64")
+        with self.assertRaisesRegex(RuntimeError, "GENIE_ARCH"):
+            self.arch("x86_64", X86_CPUINFO, {"GENIE_ARCH": "riscv64"})
+
+    def test_each_architecture_has_its_own_cache_entry(self):
+        fetch = FakeFetch({TAP_FORMULA_URL: FORMULA})
+        amd = Launcher(environ={}, fetch=fetch, system="linux", machine="x86_64", cpuinfo=lambda: X86_CPUINFO)
+        arm = Launcher(environ={}, fetch=fetch, system="linux", machine="x86_64", cpuinfo=lambda: ARM64_CPUINFO)
+        self.assertNotEqual(amd.archive_source().cache_key, arm.archive_source().cache_key)
 
 
 class CustomArchiveTest(unittest.TestCase):

@@ -116,6 +116,7 @@ The launcher never overwrites a variable you set yourself.
 | --- | --- |
 | *(none)* | Latest release: the `version` line of [`genie.rb`](https://github.com/stackgenhq/homebrew-stackgen/blob/main/genie.rb) |
 | `GENIE_VERSION=0.1.21` | That release. The launcher skips the formula lookup. |
+| `GENIE_ARCH=amd64` or `arm64` | Force the build's architecture. By default it matches the kernel; see [Apple Silicon](#apple-silicon-and-other-arm64-hosts). |
 | `GENIE_ARCHIVE_URL` + `GENIE_ARCHIVE_SHA256` | A specific `tar.gz` with a top-level `genie` binary, for example an unreleased build. HTTPS only, except plain HTTP to `localhost` or `host.docker.internal` for local tests. |
 
 To test a local Genie build, follow these steps. Serve it on loopback only,
@@ -131,11 +132,30 @@ GENIE_ARCHIVE_SHA256=$(shasum -a 256 /tmp/genie-dev/genie.tar.gz | cut -d' ' -f1
 ./run-local.sh -i sqlite-with-gcov
 ```
 
+### Apple Silicon and other arm64 hosts
+
+Terminal-Bench task images are amd64. On an arm64 machine, Docker runs them
+under emulation: qemu-user on colima by default, Rosetta on Docker Desktop.
+The launcher notices this (`/proc/cpuinfo` still shows the arm64 CPU) and
+installs Genie's **arm64** build, which the kernel runs natively inside the
+amd64 container. Only the task's own programs are emulated.
+
+This matters. Under qemu-user, the amd64 Genie crashed with random
+segmentation faults on long tasks, while the arm64 build ran clean. Set
+`GENIE_ARCH=amd64` only to reproduce an amd64-specific problem.
+
+The task's own programs can still crash under qemu-user. For example,
+Python's post-install script can segfault during setup. To cut down on these:
+- Use colima with Rosetta: `colima start --vm-type vz --vz-rosetta`.
+- Or turn on Docker Desktop's Rosetta setting.
+- Or run on an x86 machine.
+
 ## How it works
 
 1. Harbor copies this repository into the task container, runs `uv sync`,
    and starts `python -m genie_harbor` (see `harbor-agent.json`).
-2. The launcher resolves the build (above) and downloads the archive. It
+2. The launcher resolves the build and architecture (above) and downloads
+   the archive. It
    checks the archive's sha256 against the release's `checksums.txt`, or
    against `GENIE_ARCHIVE_SHA256`. On a mismatch it stops before running
    anything.
@@ -153,7 +173,9 @@ has no Python dependencies.
 | Symptom | Cause and fix |
 | --- | --- |
 | `cannot import name 'text_block' from 'acp'` | Harbor installs its runner's ACP SDK unpinned, and 1.0 removed `text_block`. Use `run-local.sh`, which runs `acp_pinned_agent:AcpPinned` (SDK `<1`), instead of `-a acp`. |
-| Setup fails with `apt-get` 404s before the agent starts | Harbor's `apt-get install` also upgraded packages the image already had, from a mirror that no longer served them. `AcpPinned` (used by `run-local.sh`) installs with `--no-upgrade`. |
+| Setup fails with `apt-get` 404s (`exit 100`) before the agent starts | On older Debian images, the security suite's index names packages its mirror no longer serves. `AcpPinned`, used by `run-local.sh`, installs with `--no-upgrade`. If that still fails, it retries from the release's own suite (`-t $VERSION_CODENAME`). |
+| Setup fails with `Segmentation fault` in a package's post-install script | The task image is emulated by qemu-user. See [Apple Silicon](#apple-silicon-and-other-arm64-hosts). Rerun the trial, or switch to Rosetta. |
+| `Connection closed` and a Go `SIGSEGV` trace in `agent/acp.txt` | An amd64 Genie ran under qemu-user. Remove `GENIE_ARCH=amd64` so the launcher picks the native arm64 build. |
 | `No reward file found` and empty `verifier/` | The jobs folder is outside what Docker shares (colima shares only your home directory). Keep `JOBS_DIR` under your home directory. |
 | `repo_url must not contain embedded credentials` | Harbor rejects `ssh://git@...`. Use the `https://` URL. |
 | Download error on Hub before Genie starts | Add `releases.stackgen.com` and `raw.githubusercontent.com` to **Extra allowed hosts**. |
@@ -163,6 +185,9 @@ has no Python dependencies.
 
 ```bash
 python3 -m unittest test_genie_harbor
+PYTHONPATH=. ~/.local/share/uv/tools/harbor/bin/python -m unittest test_acp_pinned_agent
 ```
 
-The tests fake every download, so they need no network access.
+The launcher tests fake every download, so they need no network access.
+The `AcpPinned` tests need Harbor installed, and they run the patched apt
+step against a fake `apt-get`. CI runs both.
