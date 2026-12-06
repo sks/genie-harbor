@@ -144,11 +144,35 @@ This matters. Under qemu-user, the amd64 Genie crashed with random
 segmentation faults on long tasks, while the arm64 build ran clean. Set
 `GENIE_ARCH=amd64` only to reproduce an amd64-specific problem.
 
-The task's own programs can still crash under qemu-user. For example,
+The task's own programs still run emulated, so they are slower. Tasks
+that run their own emulator are the worst case. `qemu-startup`, for
+example, boots a VM with qemu's software CPU inside an already-emulated
+container, which takes minutes instead of seconds and can hit the 900 s
+agent timeout. Some programs can also crash under qemu-user. For example,
 Python's post-install script can segfault during setup. To cut down on these:
 - Use colima with Rosetta: `colima start --vm-type vz --vz-rosetta`.
 - Or turn on Docker Desktop's Rosetta setting.
 - Or run on an x86 machine.
+
+### Reference run
+
+The `main` branch of this repository, run with Genie 0.1.21 and
+`ollama/glm-5.3-flash` on colima (Apple Silicon, qemu-user). The command
+was `./run-local.sh -l 6 -n 4 --n-attempts 2`, with no other settings.
+
+| Task | Passed |
+| --- | --- |
+| chess-best-move | 1/2 (1 timeout) |
+| fix-code-vulnerability | 2/2 |
+| polyglot-c-py | 2/2 |
+| qemu-startup | 0/2 (timeouts: VM boot under double emulation) |
+| regex-log | 2/2 |
+| sqlite-with-gcov | 2/2 |
+
+Mean was 0.750, with no Genie crashes and no setup failures. An earlier
+run of the same tasks averaged 0.556, with 4 Genie crashes under qemu-user
+and 3 apt setup failures. That run used the amd64 build and lacked the apt
+fallback.
 
 ## How it works
 
