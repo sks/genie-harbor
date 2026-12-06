@@ -153,6 +153,7 @@ has no Python dependencies.
 | Symptom | Cause and fix |
 | --- | --- |
 | `cannot import name 'text_block' from 'acp'` | Harbor installs its runner's ACP SDK unpinned, and 1.0 removed `text_block`. Use `run-local.sh`, which runs `acp_pinned_agent:AcpPinned` (SDK `<1`), instead of `-a acp`. |
+| Setup fails with `apt-get` 404s before the agent starts | Harbor's `apt-get install` also upgraded packages the image already had, from a mirror that no longer served them. `AcpPinned` (used by `run-local.sh`) installs with `--no-upgrade`. |
 | `No reward file found` and empty `verifier/` | The jobs folder is outside what Docker shares (colima shares only your home directory). Keep `JOBS_DIR` under your home directory. |
 | `repo_url must not contain embedded credentials` | Harbor rejects `ssh://git@...`. Use the `https://` URL. |
 | Download error on Hub before Genie starts | Add `releases.stackgen.com` and `raw.githubusercontent.com` to **Extra allowed hosts**. |

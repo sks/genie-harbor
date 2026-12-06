@@ -1,40 +1,49 @@
-"""Harbor ``acp`` agent with the runner's ACP SDK pinned below 1.0.
+"""Harbor ``acp`` agent with two setup fixes to Harbor's install command.
 
-Harbor's ACP runner (``acp_runner.py``) imports ``text_block`` from the
-``agent-client-protocol`` package, but Harbor installs that package unpinned,
-and every release from 1.0.0 on dropped ``text_block``. So with harbor 0.24
-through at least 0.28, every local ``-a acp`` trial fails at import before the
-agent starts. This subclass installs ``agent-client-protocol<1`` instead.
-Nothing else changes.
+1. **ACP SDK pin.** Harbor's ACP runner (``acp_runner.py``) imports
+   ``text_block`` from ``agent-client-protocol``, but Harbor installs that
+   package unpinned, and every release from 1.0.0 on dropped ``text_block``.
+   With harbor 0.24 through at least 0.28, every local ``-a acp`` trial fails
+   at import before the agent starts. This installs ``agent-client-protocol<1``.
+2. **No upgrades of packages the image already has.** Harbor runs
+   ``apt-get install -y python3 curl ca-certificates ...``, which also
+   upgrades those packages when they are already installed. On images with
+   an older Debian release this fetched security updates that the mirror no
+   longer served (404), and setup failed before the agent started. With
+   ``--no-upgrade``, apt installs only the packages that are missing.
 
-Use it in place of ``-a acp``, with this repository on ``PYTHONPATH``:
-``-a acp_pinned_agent:AcpPinned``. Delete it once Harbor pins
-the SDK itself.
+Nothing else changes. Use it in place of ``-a acp``, with this repository on
+``PYTHONPATH``: ``-a acp_pinned_agent:AcpPinned``. Delete it once Harbor
+ships both fixes.
 """
 
 from __future__ import annotations
 
 from harbor.agents.installed.acp import AcpAgent
 
-_UNPINNED = "pip install --python {} agent-client-protocol\n"
-_PINNED = "pip install --python {} 'agent-client-protocol<1'\n"
+_SDK_UNPINNED = "pip install --python {} agent-client-protocol\n"
+_SDK_PINNED = "pip install --python {} 'agent-client-protocol<1'\n"
+_APT_INSTALL = "apt-get install -y python3 "
+_APT_INSTALL_NO_UPGRADE = "apt-get install -y --no-upgrade python3 "
 
 
 class AcpPinned(AcpAgent):
-    """Stock Harbor ACP agent whose runner venv gets an SDK it can import.
+    """Stock Harbor ACP agent with the two install-command fixes above.
 
-    Definition of Done: the dependency command is Harbor's own, with only the
-    SDK requirement pinned. If Harbor's command no longer has the unpinned
-    install line, this raises instead of running an unpatched install.
+    Definition of Done: the dependency command is Harbor's own with only the
+    two lines above changed. If Harbor's command no longer contains a line
+    this patches, this raises instead of running an unpatched install.
     """
 
     def _build_dependencies_command(self, kind):  # noqa: ANN001 - Harbor's signature
-        """Return Harbor's install command with the ACP SDK pinned below 1.0."""
+        """Return Harbor's install command with both fixes applied."""
         command = super()._build_dependencies_command(kind)
         python = f"{self._RUNNER_VENV_PATH}/bin/python"
-        unpinned = _UNPINNED.format(python)
-        if unpinned not in command:
-            if "agent-client-protocol" not in command:
-                return command
-            raise RuntimeError("Harbor's ACP SDK install line changed; update AcpPinned")
-        return command.replace(unpinned, _PINNED.format(python))
+        for old, new in (
+            (_SDK_UNPINNED.format(python), _SDK_PINNED.format(python)),
+            (_APT_INSTALL, _APT_INSTALL_NO_UPGRADE),
+        ):
+            if command.count(old) != 1:
+                raise RuntimeError(f"Harbor's ACP install command changed; update AcpPinned ({old.strip()!r})")
+            command = command.replace(old, new)
+        return command
