@@ -1,0 +1,11 @@
+[project]
+name = "genie-harbor"
+version = "1.0.0"
+description = "Runs the latest public Genie release as an ACP agent under Harbor and Harbor Hub."
+requires-python = ">=3.12"
+dependencies = []
+
+# Not installed as a package: Harbor starts the entrypoint from this directory,
+# so `python -m genie_harbor` imports it from here and `uv sync` builds nothing.
+[tool.uv]
+package = false
